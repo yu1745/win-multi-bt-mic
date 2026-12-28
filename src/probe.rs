@@ -1,5 +1,5 @@
 use mic_panel::{config, engine, ipc, routing, usb};
-fn main() -> config::Result<()> {
+pub fn run() -> config::Result<()> {
     let p = config::Paths::load()?;
     if std::env::args().any(|a| a == "--check-output") {
         return verify_output();

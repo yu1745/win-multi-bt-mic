@@ -40,7 +40,7 @@ fn worker(p: &Paths, scan: bool) -> Result<Command> {
     if !scan {
         endpoint()?;
     }
-    let mut cmd = Command::new(std::env::current_exe()?.with_file_name("mic-radio.exe"));
+    let mut cmd = Command::new(std::env::current_exe()?);
     let address = p.selected();
     if !scan && !valid_address(&address) {
         return Err("请先选择蓝牙麦克风".into());
@@ -50,6 +50,7 @@ fn worker(p: &Paths, scan: bool) -> Result<Command> {
         let _ = fs::rename(&log, p.at("hfp.old.log"));
     }
     cmd.creation_flags(0x08000000)
+        .arg("--radio")
         .arg(if scan { "scan" } else { "listen" })
         .current_dir(&p.dir)
         .stdout(Stdio::piped())

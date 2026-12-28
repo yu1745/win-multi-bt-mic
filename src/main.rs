@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+mod probe;
+mod radio;
 mod tray;
 use std::time::Duration;
 use windows_reactor::*;
@@ -875,6 +877,19 @@ impl Component for Panel {
     }
 }
 fn main() -> config::Result<()> {
+    match std::env::args().nth(1).as_deref() {
+        Some("--radio") => return radio::run(&Paths::load()?),
+        Some("--probe") => {
+            use windows::Win32::System::Console::*;
+            unsafe {
+                if GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+                    let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+                }
+            }
+            return probe::run();
+        }
+        _ => {}
+    }
     std::panic::set_hook(Box::new(|i| {
         if let Ok(p) = Paths::load() {
             let _ = std::fs::write(p.at("ui-error.txt"), i.to_string());
