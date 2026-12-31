@@ -58,6 +58,7 @@ fn icon(g: &str) -> TextBlock {
 }
 #[derive(Clone)]
 enum Msg {
+    OpenLog,
     Page(usize),
     Search(String),
     Back,
@@ -221,6 +222,15 @@ impl Panel {
             }
             Msg::Startup(b) => tray::startup(b)?,
             Msg::Driver(id) => mic_panel::driver::launch(&id)?,
+            Msg::OpenLog => {
+                let path = self.paths.at("hfp.log");
+                if !path.exists() {
+                    return Err("还没有接收日志，请先启动接收或搜索设备".into());
+                }
+                std::process::Command::new("notepad.exe")
+                    .arg(path)
+                    .spawn()?;
+            }
             Msg::Refresh => self.tick(true),
             _ => {}
         }
@@ -480,6 +490,22 @@ impl Component for Panel {
         if !self.error.is_empty() {
             cards.push(text(&self.error, 14., Color::rgb(174, 30, 30)).into());
         }
+        if !search && matches!(self.page, 0 | 1 | 4) {
+            let failed = self.state == 4;
+            cards.push(
+                row(
+                    text(
+                        if failed { status } else { "蓝牙接收日志" },
+                        13.,
+                        if failed { Color::rgb(174, 30, 30) } else { SUB },
+                    ),
+                    Button::new()
+                        .content("查看日志")
+                        .on_click(c.message(Msg::OpenLog)),
+                )
+                .into(),
+            );
+        }
         let power = || {
             Button::new()
                 .content(if self.state == 0 {
@@ -524,7 +550,11 @@ impl Component for Panel {
                                     v(2.).children((
                                         bold(name, 17.),
                                         text(
-                                            status,
+                                            if self.state == 4 {
+                                                "正在重试"
+                                            } else {
+                                                status
+                                            },
                                             12.,
                                             if active { Color::rgb(15, 117, 67) } else { SUB },
                                         ),

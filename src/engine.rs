@@ -90,6 +90,8 @@ fn session(p: &Paths, s: &Shared, scan: bool, narrow: bool, osmo: bool) -> Resul
     } else {
         Some(audio::stream(meter.clone())?)
     };
+    let log = p.at("hfp.log");
+    let start = fs::metadata(&log)?.len();
     let mut child = cmd.spawn()?;
     let _job = match Job::track(&child) {
         Ok(j) => j,
@@ -137,11 +139,14 @@ fn session(p: &Paths, s: &Shared, scan: bool, narrow: bool, osmo: bool) -> Resul
                 save(&p.at("scan.json"), entries)?;
                 return Ok(RECONNECT);
             }
-            return Err(format!(
-                "{}进程退出 ({code})，请查看 HFP 日志",
-                if scan { "扫描" } else { "蓝牙" }
-            )
-            .into());
+            use std::io::{Read, Seek, SeekFrom};
+            let mut tail = Vec::new();
+            if let Ok(mut file) = fs::File::open(&log) {
+                let end = file.metadata()?.len();
+                file.seek(SeekFrom::Start(start.max(end.saturating_sub(8192))))?;
+                let _ = file.take(8192).read_to_end(&mut tail);
+            }
+            return Err(receiver_hint(&String::from_utf8_lossy(&tail), scan).into());
         }
         if pending != 0 {
             if last.elapsed().as_secs() > 4 {
@@ -197,6 +202,7 @@ pub fn run(p: &Paths) -> Result<()> {
     };
     let mut narrow = false;
     let mut osmo_failures = 0u8;
+    let mut retrying = false;
     while action != STOP {
         for i in [PEAK, RATE, LOST, FRAMES, DROPPED]
             .into_iter()
@@ -204,8 +210,11 @@ pub fn run(p: &Paths) -> Result<()> {
         {
             s.set(i, 0)
         }
-        let _ = fs::remove_file(p.at("error.txt"));
-        s.set(STATE, if action == SCAN { 3 } else { 1 });
+        if !retrying {
+            let _ = fs::remove_file(p.at("error.txt"));
+            s.set(STATE, if action == SCAN { 3 } else { 1 });
+        }
+        retrying = false;
         let preference = crate::quality::preference(p);
         let osmo = action != SCAN
             && crate::quality::try_lc3(preference, osmo_failures)
@@ -229,13 +238,23 @@ pub fn run(p: &Paths) -> Result<()> {
                     && !narrow
                     && crate::quality::preference(p) == 0
                     && json(p.at("capabilities.json"))["wide"] == true;
+                use std::io::Write;
+                if let Ok(mut log) = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(p.at("hfp.log"))
+                {
+                    let _ = writeln!(log, "接收提示：{e}");
+                }
                 fs::write(p.at("error.txt"), e.to_string())?;
                 s.set(STATE, 4);
+                retrying = true;
                 let mut a = RECONNECT;
                 for _ in 0..if osmo && preference == 0 { 6 } else { 50 } {
                     let v = s.take(COMMAND);
                     if v != 0 {
                         osmo_failures = 0;
+                        retrying = false;
                         a = v;
                         break;
                     }
@@ -247,4 +266,41 @@ pub fn run(p: &Paths) -> Result<()> {
     }
     s.set(STATE, 0);
     Ok(())
+}
+
+fn receiver_hint(log: &str, scan: bool) -> &'static str {
+    let line = log
+        .lines()
+        .rev()
+        .find_map(|s| s.strip_prefix("Error: "))
+        .unwrap_or("");
+    if line.contains("HCI 0c03") {
+        "专用蓝牙适配器无响应，请拔下并等 5 秒再插回"
+    } else if line.contains("libusb0") || line.contains("HCI ") {
+        "无法与专用适配器通信，请检查 USB 连接"
+    } else if line.contains("认证失败") || line.contains("加密失败") {
+        "配对验证失败，请重新配对麦克风"
+    } else if line.contains("断开")
+        || line.contains("disconnected")
+        || line.contains("连接失败")
+        || line.contains("连接超时")
+    {
+        "麦克风连接中断，请确认已开机并靠近适配器"
+    } else if line.contains("SCO negotiation") || line.contains("编码协商") {
+        "无法建立语音连接，请将蓝牙音质设为自动"
+    } else if scan {
+        "搜索失败，请检查适配器后重新搜索"
+    } else {
+        "接收中断，请检查麦克风和适配器的连接"
+    }
+}
+
+#[test]
+fn receiver_errors() {
+    assert!(receiver_hint("Error: HCI 0c03 timeout", false).contains("5 秒"));
+    assert!(receiver_hint("Error: HCI 0c03 failed 07", false).contains("适配器"));
+    assert!(
+        receiver_hint("Error: HCI 0c03 timeout\nError: 认证失败 5", false).contains("重新配对")
+    );
+    assert!(receiver_hint("", true).contains("搜索"));
 }
